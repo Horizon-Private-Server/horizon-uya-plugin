@@ -40,12 +40,11 @@ namespace Horizon.Plugin.UYA.Dme
             WorkingDirectory = workingDirectory;
             Host = host;
 
-            // DME websocket relay disabled. Uncomment to re-enable.
-            // host.RegisterAction(PluginEvent.DME_GAME_ON_RECV_UDP, OnWebsocketPacket);
-            // host.RegisterAction(PluginEvent.DME_GAME_ON_RECV_TCP, OnWebsocketPacket);
-            //
-            // DmeRelay = new DmeRelayWebsocketServer(this);
-            Log(InternalLogLevel.INFO, "PLUGIN:DME: Websocket relay is disabled.");
+            host.RegisterAction(PluginEvent.DME_GAME_ON_RECV_UDP, OnWebsocketPacket);
+            host.RegisterAction(PluginEvent.DME_GAME_ON_RECV_TCP, OnWebsocketPacket);
+
+            DmeRelay = new DmeRelayWebsocketServer(this);
+            Log(InternalLogLevel.INFO, $"PLUGIN:DME: Websocket relay enabled with a {DmeRelayWebsocketServer.RelayDelay.TotalMinutes} minute delay.");
 
             return Task.CompletedTask;
         }

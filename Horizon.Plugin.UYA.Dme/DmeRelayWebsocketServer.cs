@@ -15,7 +15,9 @@ namespace Horizon.Plugin.UYA.Dme
     public class DmeRelayWebsocketServer
     {
 
-        public static ConcurrentQueue<String> Outgoing = new ConcurrentQueue<String>();
+        // Packets are held for this long before being sent to websocket clients.
+        public static readonly TimeSpan RelayDelay = TimeSpan.FromMinutes(3);
+        public static ConcurrentQueue<(DateTime CapturedAt, String Json)> Outgoing = new ConcurrentQueue<(DateTime CapturedAt, String Json)>();
         public static ConcurrentDictionary<WebSocketClient, byte> websocketConnections = new ConcurrentDictionary<WebSocketClient, byte>();
 
         public static WebSocketListener Server = null;
@@ -82,7 +84,16 @@ namespace Horizon.Plugin.UYA.Dme
         {
             var formatted = "{\"type\": \"" + msgType + "\", \"dme_world_id\": " + dmeWorldId + ", \"src\": " + dmeSrc + ", \"dst\": " + dmeDst + ", \"data\": \"" + data + "\"}";
 
-            Outgoing.Enqueue(formatted);
+            Outgoing.Enqueue((DateTime.UtcNow, formatted));
+            Interlocked.Add(ref queuedBytes, EstimateEntryBytes(formatted));
+
+            // Backstop: if the queue ever gets too big (e.g. the send loop is stalled),
+            // drop the oldest packets rather than growing memory without limit.
+            while (Interlocked.Read(ref queuedBytes) > MaxQueueBytes && Outgoing.TryDequeue(out var dropped))
+            {
+                Interlocked.Add(ref queuedBytes, -EstimateEntryBytes(dropped.Json));
+                Interlocked.Increment(ref droppedPackets);
+            }
 
             return;
         }
@@ -93,108 +104,118 @@ namespace Horizon.Plugin.UYA.Dme
         }
 
 
+        // Rough memory used by one queued packet: the string (~24 bytes header + 2 bytes per char)
+        // plus the queue slot holding the (DateTime, string ref) tuple.
+        private static long EstimateEntryBytes(string json) => 24 + 2L * json.Length + 16;
+
+        private static long queuedBytes = 0;
+        private static long droppedPackets = 0;
+
+        // Hard limit on queued packet memory. Normal 3-minute traffic should stay well under this.
+        public const long MaxQueueBytes = 256L * 1024 * 1024;
+
+        // How often a stats message is sent to websocket clients.
+        public static readonly TimeSpan StatsInterval = TimeSpan.FromSeconds(5);
+
+        private string BuildStatsMessage()
+        {
+            double oldestAgeSeconds = 0;
+            if (Outgoing.TryPeek(out var head))
+                oldestAgeSeconds = (DateTime.UtcNow - head.CapturedAt).TotalSeconds;
+
+            long workingSet;
+            using (var proc = System.Diagnostics.Process.GetCurrentProcess())
+                workingSet = proc.WorkingSet64;
+
+            return "[{\"type\": \"stats\""
+                + ", \"queue_count\": " + Outgoing.Count
+                + ", \"queue_bytes_estimate\": " + Interlocked.Read(ref queuedBytes)
+                + ", \"queue_bytes_max\": " + MaxQueueBytes
+                + ", \"dropped_packets\": " + Interlocked.Read(ref droppedPackets)
+                + ", \"oldest_age_seconds\": " + oldestAgeSeconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)
+                + ", \"delay_seconds\": " + (int)RelayDelay.TotalSeconds
+                + ", \"clients\": " + websocketConnections.Count
+                + ", \"gc_heap_bytes\": " + GC.GetTotalMemory(false)
+                + ", \"process_working_set_bytes\": " + workingSet
+                + "}]";
+        }
+
+        private async Task SendToClients(string formatted)
+        {
+            List<WebSocketClient> ToRemove = new List<WebSocketClient>();
+
+            foreach (var client in websocketConnections.Keys)
+            {
+                if (!client.IsConnected())
+                {
+                    ToRemove.Add(client);
+                    Log($"PLUGIN:DME: Disconnected websocket! Total websocket clients: {websocketConnections.Count-ToRemove.Count}");
+                }
+                else
+                {
+                    try
+                    {
+                        await client.send(formatted);
+                    }
+                    catch (Exception ex)
+                    {
+                        ToRemove.Add(client);
+                        plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME: Error sending data! Removing client! Total websocket clients: {websocketConnections.Count-ToRemove.Count}");
+                    }
+                }
+            }
+
+            foreach (var remove in ToRemove)
+            {
+                websocketConnections.TryRemove(remove, out _);
+                remove.Dispose();
+            }
+        }
+
         public async Task DequeueTask()
         {
-            int ticker = 1;
+            DateTime nextStatsAt = DateTime.UtcNow + StatsInterval;
             try {
                 while (true)
-                            {
-                                Log($"PLUGIN:DME:ITER Starting While loop!");
-                                try {
-                                    if (ticker == 1000) {
-                                        //plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME:ITER Ticking! Total websocket clients: {websocketConnections.Count} | Total Queue: {Outgoing.Count}");
-                                        ticker = 1;
-                                    }
-                                    ticker +=1;
+                {
+                    try {
+                        // Only release packets captured at least RelayDelay ago.
+                        // Packets are enqueued in time order, so stop at the first one that's too new.
+                        DateTime now = DateTime.UtcNow;
+                        DateTime cutoff = now - RelayDelay;
+                        List<string> stringsList = new List<string>();
 
-                                    Log($"PLUGIN:DME:ITER Starting If statement to Outgoing.Count!");
-                                    if (Outgoing.Count != 0) {
+                        while (stringsList.Count < 10
+                               && Outgoing.TryPeek(out var head)
+                               && head.CapturedAt <= cutoff
+                               && Outgoing.TryDequeue(out var item))
+                        {
+                            stringsList.Add(item.Json);
+                            Interlocked.Add(ref queuedBytes, -EstimateEntryBytes(item.Json));
+                        }
 
-                                            int totalToDequeue = Math.Min(Outgoing.Count, 10);
+                        if (stringsList.Count != 0)
+                            await SendToClients("[" + String.Join(",", stringsList) + "]");
 
-                                            List<string> stringsList = new List<string>();
-
-                                            for (int i = 0; i < totalToDequeue; i++) {
-                                                String try_deq = null;
-                                                Outgoing.TryDequeue(out try_deq);
-                                                if (try_deq != null) {
-                                                    stringsList.Add(try_deq);
-                                                }
-                                            }
-
-                                            // Combine the strings in the list into the final result string
-                                            String formatted = "[";
-                                            for (int i = 0; i < stringsList.Count; i++)
-                                            {
-                                                formatted += stringsList[i];
-                                                // Add comma if not the last element
-                                                if (i < stringsList.Count - 1)
-                                                {
-                                                    formatted += ",";
-                                                }
-                                            }
-                                            formatted += "]";
-
-
-                                            // String formatted = null;
-                                            // Outgoing.TryDequeue(out formatted);
-
-                                            Log($"PLUGIN:DME:ITER Outgoing count > 0!");
-
-
-                                            List<WebSocketClient> ToRemove = new List<WebSocketClient>();
-
-                                            Log($"PLUGIN:DME:ITER Starting for loop of websocket connections!");
-
-                                            foreach (var client in websocketConnections.Keys)
-                                            {
-                                                Log($"PLUGIN:DME:ITER Iterating websocket connection!");
-
-                                                if (!client.IsConnected())
-                                                {
-                                                    ToRemove.Add(client);
-                                                    Log($"PLUGIN:DME: Disconnected websocket! Total websocket clients: {websocketConnections.Count-ToRemove.Count}");
-                                                }
-                                                else
-                                                {
-                                                        Log($"PLUGIN:DME:ITER Pushing data!!");
-
-                                                        try
-                                                        {
-                                                            Log($"PLUGIN:DME:ITER Pushing data await!!");
-                                                            await client.send(formatted);
-                                                            Log($"PLUGIN:DME:ITER Pushing data await done!!");
-                                                        }
-                                                        catch (Exception ex)
-                                                        {
-                                                            ToRemove.Add(client);
-                                                            plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME: Error sending data! Removing client! Total websocket clients: {websocketConnections.Count-ToRemove.Count}");
-                                                        }
-                                                }
-                                            }
-
-                                            Log($"PLUGIN:DME:ITER Removing dead connections!");
-                                            foreach (var remove in ToRemove)
-                                                websocketConnections.TryRemove(remove, out _);
-
-                                            Log($"PLUGIN:DME:ITER Done removing dead connections!");
-
-                                        }
-                                }
-                                catch (Exception ex)
-                                {
-                                    plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME: Error sending data! Removing client! Total websocket clients: {websocketConnections.Count} | Error: {ex.ToString()}");
-                                }
-                                Log($"PLUGIN:DME:ITER Awaiting!");
-                                await Task.Delay(1);
-                                Log($"PLUGIN:DME:ITER Done Awaiting!");
-                            }
+                        // Stats are sent immediately, not delayed.
+                        if (now >= nextStatsAt)
+                        {
+                            nextStatsAt = now + StatsInterval;
+                            if (!websocketConnections.IsEmpty)
+                                await SendToClients(BuildStatsMessage());
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME: Error sending data! Removing client! Total websocket clients: {websocketConnections.Count} | Error: {ex.ToString()}");
+                    }
+                    await Task.Delay(1);
+                }
             }
             catch (Exception ex)
             {
                 plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME: Error AWAITING!: {websocketConnections.Count} | Error: {ex.ToString()}");
             }
-            
         }
 
         public async Task AcceptWebSocketClients()

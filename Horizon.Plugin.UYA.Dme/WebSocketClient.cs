@@ -40,6 +40,15 @@ namespace Horizon.Plugin.UYA.Dme
             // Wait for the write task or cancellation token
             await Task.WhenAny(writeTask, Task.Delay(Timeout.Infinite, cancellationToken));
 
+            // Timed out: abort the connection so the caller removes this client instead of
+            // waiting on it again for every batch.
+            if (!writeTask.IsCompleted)
+            {
+                plugin.Log(InternalLogLevel.INFO, $"PLUGIN:DME:CLIENT Write timed out, closing client.");
+                Dispose();
+                throw new TimeoutException("Websocket write timed out");
+            }
+
             // If the write task completed, check for exceptions
             if (writeTask.IsFaulted)
             {
@@ -75,6 +84,11 @@ namespace Horizon.Plugin.UYA.Dme
             }
             Log($"PLUGIN:DME:CLIENT Done sending!");
             //Console.WriteLine("Done sending!");
+        }
+
+        public void Dispose()
+        {
+            try { this.socket.Dispose(); } catch { }
         }
 
         public WebSocket GetSocket()
