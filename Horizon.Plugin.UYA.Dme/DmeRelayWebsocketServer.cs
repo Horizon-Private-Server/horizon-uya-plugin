@@ -16,7 +16,7 @@ namespace Horizon.Plugin.UYA.Dme
     {
 
         // Packets are held for this long before being sent to websocket clients.
-        public static readonly TimeSpan RelayDelay = TimeSpan.FromMinutes(3);
+        public static readonly TimeSpan RelayDelay = TimeSpan.FromSeconds(90);
         public static ConcurrentQueue<(DateTime CapturedAt, String Json)> Outgoing = new ConcurrentQueue<(DateTime CapturedAt, String Json)>();
         public static ConcurrentDictionary<WebSocketClient, byte> websocketConnections = new ConcurrentDictionary<WebSocketClient, byte>();
 

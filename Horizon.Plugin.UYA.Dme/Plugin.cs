@@ -44,7 +44,7 @@ namespace Horizon.Plugin.UYA.Dme
             host.RegisterAction(PluginEvent.DME_GAME_ON_RECV_TCP, OnWebsocketPacket);
 
             DmeRelay = new DmeRelayWebsocketServer(this);
-            Log(InternalLogLevel.INFO, $"PLUGIN:DME: Websocket relay enabled with a {DmeRelayWebsocketServer.RelayDelay.TotalMinutes} minute delay.");
+            Log(InternalLogLevel.INFO, $"PLUGIN:DME: Websocket relay enabled with a {DmeRelayWebsocketServer.RelayDelay.TotalSeconds} second delay.");
 
             return Task.CompletedTask;
         }
