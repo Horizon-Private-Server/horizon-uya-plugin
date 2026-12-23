@@ -230,10 +230,13 @@ namespace Horizon.Plugin.UYA
         public byte preferredGameServer { get; set; }
         public byte controllerDeadzone { get; set; }
         public byte wrenchAimAssist { get; set; }
+        public byte fluxShotColor { get; set; }
+        public byte fluxGlowColor { get; set; }
+        public byte fluxOtherColors { get; set; } = 1;
 
         public byte[] Serialize()
         {
-            byte[] output = new byte[20];
+            byte[] output = new byte[23];
             using (var ms = new MemoryStream(output, true))
             {
                 using (var writer = new BinaryWriter(ms))
@@ -258,6 +261,9 @@ namespace Horizon.Plugin.UYA
                     writer.Write(preferredGameServer);
                     writer.Write(controllerDeadzone);
                     writer.Write(wrenchAimAssist);
+                    writer.Write(fluxShotColor);
+                    writer.Write(fluxGlowColor);
+                    writer.Write(fluxOtherColors);
                 }
             }
 
@@ -286,6 +292,9 @@ namespace Horizon.Plugin.UYA
             preferredGameServer = reader.ReadByte();
             controllerDeadzone = reader.ReadByte();
             wrenchAimAssist = reader.ReadByte();
+            fluxShotColor = reader.ReadByte();
+            fluxGlowColor = reader.ReadByte();
+            fluxOtherColors = reader.ReadByte();
         }
     }
 }
